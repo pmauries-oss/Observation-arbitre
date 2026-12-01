@@ -283,6 +283,12 @@
     font-size:.72rem;opacity:.7;max-width:260px;text-align:right;
   }
   .noteBox .value.manual{color:#ffd479;}
+  .note-tools{display:flex;flex-direction:column;align-items:flex-start;gap:6px;font-family:'Helvetica Neue',Arial,sans-serif;}
+  .note-tools button{font-family:inherit;font-size:.78rem;font-weight:700;border-radius:6px;padding:6px 12px;cursor:pointer;border:1.5px solid #ffd479;background:transparent;color:#ffd479;}
+  .note-tools button.reset{border-color:rgba(255,255,255,.6);color:#fff;}
+  .note-tools input{width:90px;font-family:inherit;font-size:1.1rem;font-weight:700;padding:6px 8px;border-radius:6px;border:2px solid #ffd479;background:#fff;color:var(--navy);}
+  .note-tools .note-line{display:flex;align-items:center;gap:6px;color:#fff;font-size:.8rem;}
+  @media(max-width:640px){.noteBox{flex-wrap:wrap;gap:12px;}}
 
   .indemn-wrap{
     background:var(--card);
@@ -828,6 +834,11 @@
       <div class="progress" id="progress" style="text-align:left;margin-top:6px;opacity:.8;"></div>
     </div>
     <div class="value" id="noteValue">— <span>/ 20</span></div>
+    <div class="note-tools">
+      <button type="button" id="note-edit">✏️ Modifier la note</button>
+      <div class="note-line" id="note-inline-wrap" style="display:none;"><input type="text" inputmode="decimal" id="note-inline" placeholder="ex : 14,5" autocomplete="off"><span>/ 20</span><button type="button" id="note-ok">OK</button></div>
+      <button type="button" class="reset" id="note-reset" style="display:none;">↺ Revenir à la note automatique</button>
+    </div>
     <div class="hint">Moyenne des items évalués : PF = 20, QA = 13, PA = 7, MS = 0. Modifiable manuellement ci-dessous si besoin.</div>
   </div>
 
@@ -840,7 +851,7 @@
       <label><input type="radio" name="bilan" value="Arbitrage à améliorer"> Arbitrage à améliorer</label>
       <div class="field" style="margin-top:16px;">
         <label>Note manuelle (facultatif)</label>
-        <input type="number" id="f-notemanuelle" min="0" max="20" step="0.1" placeholder="ex : 15.5">
+        <input type="text" inputmode="decimal" id="f-notemanuelle" placeholder="ex : 15,5" autocomplete="off">
       </div>
     </div>
 
@@ -1235,6 +1246,10 @@ function renderSections(){
 }
 renderSections();
 
+function parseNote(v){
+  const n = parseFloat(String(v).replace(',', '.'));
+  return isNaN(n) ? null : Math.min(20, Math.max(0, n));
+}
 function computeScore(){
   let sum = 0, count = 0;
   const perSection = {};
@@ -1263,8 +1278,11 @@ function computeScore(){
 
   const manual = document.getElementById('f-notemanuelle').value;
   const valueEl = document.getElementById('noteValue');
-  if(manual !== ''){
-    valueEl.innerHTML = parseFloat(manual).toFixed(1) + ' <span>/ 20</span>';
+  const manualNote = manual !== '' ? parseNote(manual) : null;
+  const resetBtn = document.getElementById('note-reset');
+  if(resetBtn) resetBtn.style.display = manualNote !== null ? '' : 'none';
+  if(manualNote !== null){
+    valueEl.innerHTML = manualNote.toFixed(1) + ' <span>/ 20</span>';
     valueEl.classList.add('manual');
   } else if(count > 0){
     const note = sum / count;
@@ -1279,6 +1297,27 @@ function computeScore(){
 container.addEventListener('change', computeScore);
 document.getElementById('f-notemanuelle').addEventListener('input', computeScore);
 computeScore();
+
+// Modifier la note directement depuis l'encadré « Note globale »
+(function(){
+  const man = document.getElementById('f-notemanuelle');
+  const wrap = document.getElementById('note-inline-wrap');
+  const inp = document.getElementById('note-inline');
+  const push = () => { man.value = inp.value; man.dispatchEvent(new Event('input', { bubbles:true })); };
+  document.getElementById('note-edit').addEventListener('click', () => {
+    wrap.style.display = 'flex';
+    const cur = parseNote(man.value);
+    inp.value = cur !== null ? String(cur).replace('.', ',') : (document.getElementById('noteValue').textContent.match(/[\d.,]+/) || [''])[0].replace('.', ',');
+    inp.focus(); inp.select();
+  });
+  inp.addEventListener('input', push);
+  inp.addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); wrap.style.display = 'none'; } });
+  document.getElementById('note-ok').addEventListener('click', () => { wrap.style.display = 'none'; });
+  document.getElementById('note-reset').addEventListener('click', () => {
+    man.value = ''; inp.value = ''; wrap.style.display = 'none';
+    man.dispatchEvent(new Event('input', { bubbles:true }));
+  });
+})();
 
 // --- Type d'observation (Arbitre Central / Arbitre Assistant) ---
 function applyTypeUI(){
@@ -2680,6 +2719,7 @@ function buildMatchData(){
 
   const bilanEl = document.querySelector('input[name="bilan"]:checked');
   const manual = val('f-notemanuelle');
+  const manualParsed = manual !== '' ? parseNote(manual) : null;
   let noteAuto = null, count = 0, sum = 0;
   criteres.forEach(c => { if(c.evaluation){ sum += POINTS[c.evaluation]; count++; } });
   if(count > 0) noteAuto = +(sum/count).toFixed(1);
@@ -2708,7 +2748,7 @@ function buildMatchData(){
     },
     criteres,
     commentaires_sections,
-    note: { automatique: noteAuto, manuelle: manual !== '' ? parseFloat(manual) : null },
+    note: { automatique: noteAuto, manuelle: manualParsed },
     bilan: bilanEl ? bilanEl.value : null,
     appreciation_generale: val('f-appreciation'),
     points_forts: val('f-forts'),
