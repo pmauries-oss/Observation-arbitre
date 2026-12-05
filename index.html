@@ -975,6 +975,7 @@
         <input type="file" id="input-roster" accept="image/*" style="display:none">
         <div class="photo-status" id="roster-status"></div>
         <div class="photo-status" id="roster-summary">Aucune feuille de match enregistrée.</div>
+        <div class="photo-status">💡 Le plus fiable : faites une <b>capture d'écran</b> de la feuille de match sur la tablette (iPad : bouton du haut + volume +), puis importez-la ici. Une photo de l'écran marche aussi : cadrez bien droit, sans reflet.</div>
         <div id="roster-panel"></div>
       </div>
       <div class="cards-wrap" id="subs-wrap">
@@ -1793,28 +1794,55 @@ function parseRosterText(raw){
   });
   return res;
 }
-// Prépare l'image pour la lecture : efface les traits bleus du tableau (feuille de match FFF), éclaircit le fond, puis agrandit
+// Prépare l'image pour la lecture (capture d'écran ou photo d'écran / de papier) :
+// 1) efface les traits bleus du tableau, 2) agrandit, 3) neutralise les différences d'éclairage (reflets, ombres)
 function prepareForOCR(canvas){
   let src = canvas;
   try{
     const c0 = document.createElement('canvas'); c0.width = canvas.width; c0.height = canvas.height;
     const x0 = c0.getContext('2d'); x0.drawImage(canvas, 0, 0);
     const img = x0.getImageData(0, 0, c0.width, c0.height), d = img.data;
+    // niveau du fond (95e centile de la luminosité)
+    const hist = new Uint32Array(256); let n = 0;
+    for(let i = 0; i < d.length; i += 16){ hist[Math.round(0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2])]++; n++; }
+    let acc = 0, p95 = 255; for(let v = 0; v < 256; v++){ acc += hist[v]; if(acc >= n * 0.95){ p95 = Math.max(60, v); break; } }
+    const gain = 255 / p95, blueTh = Math.max(12, 0.08 * p95);
     for(let i = 0; i < d.length; i += 4){
       const r = d[i], g = d[i+1], b = d[i+2];
-      const lum = 0.299*r + 0.587*g + 0.114*b;
-      if((b - Math.max(r, g)) > 20 || lum > 185){ d[i] = d[i+1] = d[i+2] = 255; }
+      if((b - Math.max(r, g)) > blueTh){ d[i] = d[i+1] = d[i+2] = 255; continue; }
+      const l = Math.min(255, (0.299*r + 0.587*g + 0.114*b) * gain);
+      d[i] = d[i+1] = d[i+2] = l;
     }
     x0.putImageData(img, 0, 0);
     src = c0;
   }catch(e){ src = canvas; }
+  let out = src;
   if(src.width < 1800){
     const k = Math.min(3, 1800 / src.width);
     const c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
     const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height);
-    return c;
+    out = c;
   }
-  return src;
+  try{
+    // fond local (moyenne sur une fenêtre) : on ne garde que ce qui est nettement plus sombre que son voisinage
+    const w = out.width, h = out.height, ctx = out.getContext('2d');
+    const img = ctx.getImageData(0, 0, w, h), d = img.data;
+    const W = w + 1, integ = new Float64Array(W * (h + 1));
+    for(let y = 0; y < h; y++){ let row = 0; for(let x = 0; x < w; x++){ row += d[(y*w + x)*4]; integ[(y+1)*W + x + 1] = integ[y*W + x + 1] + row; } }
+    const r = Math.max(10, Math.round(w / 70));
+    for(let y = 0; y < h; y++){
+      const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+      for(let x = 0; x < w; x++){
+        const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+        const mean = (integ[y1*W + x1] - integ[y0*W + x1] - integ[y1*W + x0] + integ[y0*W + x0]) / ((x1 - x0) * (y1 - y0));
+        const i = (y*w + x) * 4, l = d[i];
+        const v = (l >= mean * 0.84 || l > 235) ? 255 : Math.min(255, l / Math.max(mean, 1) * 255);
+        d[i] = d[i+1] = d[i+2] = v;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }catch(e){}
+  return out;
 }
 function showRosterPanel(txtDom, txtExt, raw){
   const box = document.getElementById('roster-panel');
@@ -2035,48 +2063,103 @@ document.getElementById('input-photo').addEventListener('change', e => { addPhot
 // --- Lecture de désignation (OCR) ---
 const MOIS_FR = {janvier:1,fevrier:2,mars:3,avril:4,mai:5,juin:6,juillet:7,aout:8,septembre:9,octobre:10,novembre:11,decembre:12};
 function stripAcc(t){ return t.normalize('NFD').replace(/[̀-ͯ]/g,''); }
+function foldAcc(t){ return String(t).replace(/[àâäÀÂÄ]/g,'a').replace(/[éèêëÉÈÊË]/g,'e').replace(/[îïÎÏ]/g,'i').replace(/[ôöÔÖ]/g,'o').replace(/[ùûüÙÛÜ]/g,'u').replace(/[çÇ]/g,'c'); }
+// Lit le texte d'une désignation (Portail Officiels FFF ou autre) et le range champ par champ
 function parseDesignation(raw){
-  const out = { competition:'', match:'', arbitre:'', aa1:'', aa2:'', date:'', heure:'', categorie:'' };
-  const lines = String(raw||'').split(/\r?\n/).map(l => l.replace(/\s+/g,' ').trim()).filter(Boolean);
-  const clean = v => v.replace(/^[\s:;\-–—]+/,'').trim();
-  const grab = (re) => { for(const l of lines){ const m = stripAcc(l).match(re); if(m){ const v = clean(l.slice(m.index + m[0].length)); if(v) return v; } } return ''; };
-  out.competition = grab(/^(competition|championnat|epreuve)\s*:?/i);
-  out.match = grab(/^(match|rencontre)\s*:?/i);
-  out.aa1 = grab(/^(arbitre\s+)?(assistant|adjoint)\s*(n°?\s*)?1\s*:?/i) || grab(/^AA\s*1\s*:?/i);
-  out.aa2 = grab(/^(arbitre\s+)?(assistant|adjoint)\s*(n°?\s*)?2\s*:?/i) || grab(/^AA\s*2\s*:?/i);
+  const out = { competition:'', journee:'', match:'', arbitre:'', observateur:'', aa1:'', aa2:'', date:'', heure:'', categorie:'', km:'' };
+  // lignes avec leurs grands espaces (colonnes) et version compacte
+  const rawLines = String(raw||'').split(/\r?\n/).map(l => l.replace(/\t/g,'   ').trim()).filter(Boolean);
+  const lines = rawLines.map(l => l.replace(/\s+/g,' '));
+  const clean = v => v.replace(/^[\s:;=\-–—|]+/,'').replace(/[\s|=©+]+$/,'').trim();
+  const cutRight = v => clean(v.split(/\s{3,}/)[0].replace(/\s+(Num[ée]ro|Distance|Type|Date|Heure|Lieu|Informations?)\b.*$/i, ''));
+  // valeur située à droite d'une étiquette (colonnes séparées par de grands espaces)
+  const grabGap = (re) => { for(const l of rawLines){ const f = foldAcc(l); const m = f.match(re); if(m){ const v = cutRight(l.slice(m.index + m[0].length)); if(v) return v; } } return ''; };
+  const grab = (re) => { for(const l of lines){ const f = foldAcc(l); const m = f.match(re); if(m){ const v = clean(l.slice(m.index + m[0].length)); if(v) return v; } } return ''; };
+
+  // Compétition / journée (ex. « U17 D2 - POULE D - Journée 9 »)
+  for(const l of lines){
+    const j = l.match(/journ[ée]e\s*(\d{1,2})/i);
+    if(j){
+      out.journee = j[1];
+      let c = l.slice(0, j.index).replace(/[\s\-–—,;:|]+$/,'');
+      const st = c.search(/\b(U\s?\d{2}|S[ée]niors?|V[ée]t[ée]rans?|F[ée]minin\w*|Futsal|Coupe)\b/i);
+      if(st > 0) c = c.slice(st);
+      if(c.length >= 3) out.competition = c.trim();
+      break;
+    }
+  }
+  if(!out.competition) out.competition = grab(/^(competition|championnat|epreuve)\s*:?/i);
+
+  // Officiels
+  out.arbitre = grabGap(/(?:^|\s)arbitre\s+(central|centre)\b\s*:?/i);
+  out.observateur = grabGap(/(?:^|\s)observat\w*(\s+princip\w*)?\s*[:=]?/i);
+  out.aa1 = grabGap(/(?:^|\s)(arbitre\s+)?(assistant|adjoint)e?\s*(n°?\s*)?1\b\s*:?/i) || grabGap(/(?:^|\s)AA\s*1\s*:?/i);
+  out.aa2 = grabGap(/(?:^|\s)(arbitre\s+)?(assistant|adjoint)e?\s*(n°?\s*)?2\b\s*:?/i) || grabGap(/(?:^|\s)AA\s*2\s*:?/i);
   if(!out.aa1 && !out.aa2){
     const v = grab(/^(arbitres?\s+)?(assistants|adjoints)\s*:?/i);
     if(v){ const p = v.split(/\s*(?:,|;|\/| et )\s*/); out.aa1 = p[0]||''; out.aa2 = p[1]||''; }
   }
-  for(const l of lines){
-    const m = stripAcc(l).match(/^arbitre(\s+central)?\s*:?\s*/i);
-    if(m && !/assistant|adjoint/i.test(stripAcc(l).slice(0,m[0].length+12))){ const v = clean(l.slice(m[0].length)); if(v){ out.arbitre = v; break; } }
+  if(!out.arbitre){
+    for(const l of rawLines){
+      const f = foldAcc(l), m = f.match(/^arbitre\s*:\s*/i);
+      if(m){ const v = cutRight(l.slice(m[0].length)); if(v){ out.arbitre = v; break; } }
+    }
   }
+
+  // Équipes : « Domicile  VS  Extérieur » (noms côte à côte, séparés par de grands espaces)
+  const cleanTeam = t => t.replace(/[^A-Za-zÀ-ÿ0-9 .'’\-]/g,' ').replace(/\s+/g,' ').trim();
+  const notTeamLine = l => /officiels|informations|lieu|distance|arbitre|observat|d[ée]sign|match\b|num[ée]ro|installation/i.test(foldAcc(l));
+  let teams = null;
+  const iVs = rawLines.findIndex(l => /(^|[\s(])vs\.?($|[\s)])/i.test(l));
+  if(iVs >= 0){
+    const sides = rawLines[iVs].split(/(?:^|\s)vs\.?(?:\s|$)/i).map(cleanTeam);
+    if(sides.length >= 2 && sides[0].length >= 3 && sides[1].length >= 3) teams = [sides[0], sides[1]];
+    for(let k = iVs + 1; !teams && k < Math.min(rawLines.length, iVs + 6); k++){
+      const l = rawLines[k];
+      if(notTeamLine(l)) continue;
+      const parts = l.split(/\s{3,}/).map(cleanTeam).filter(p => /[A-Za-zÀ-ÿ]{2}/.test(p) && p.length >= 3);
+      if(parts.length >= 2){ teams = [parts[0], parts[1]]; }
+      else if(parts.length === 1 && !out.match && k <= iVs + 3){ const lt = parts[0].replace(/[^A-Za-zÀ-ÿ]/g,''); const up = lt.replace(/[^A-ZÀ-Ý]/g,'').length; if(lt.length >= 10 && up / lt.length > 0.7) out.match = parts[0]; }
+    }
+  }
+  if(teams) out.match = teams[0] + ' / ' + teams[1];
+  if(!out.match) out.match = grab(/^(match|rencontre)\s*:?/i);
+
+  // Distance depuis le domicile (pour l'indemnité kilométrique)
+  const flat = lines.join(' ');
+  const dm = flat.match(/distance[^0-9]{0,45}?(\d{1,3}(?:[.,]\d)?)\s*km/i);
+  if(dm) out.km = String(Math.round(parseFloat(dm[1].replace(',','.'))));
+
   // date
   for(const l of lines){
-    if(/genere|imprime|edite/i.test(stripAcc(l))) continue;
+    if(/genere|imprime|edite/i.test(foldAcc(l))) continue;
     const a = l.match(/\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})\b/);
     if(a){ let y = +a[3]; if(y < 100) y += 2000; const mo = +a[2], d = +a[1];
       if(mo>=1&&mo<=12&&d>=1&&d<=31){ out.date = y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0'); break; } }
-    const b = stripAcc(l).toLowerCase().match(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/);
+    const b = foldAcc(l).toLowerCase().match(/\b(\d{1,2})(?:er)?\s+(janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(\d{4})\b/);
     if(b){ out.date = b[3]+'-'+String(MOIS_FR[b[2]]).padStart(2,'0')+'-'+String(+b[1]).padStart(2,'0'); break; }
   }
-  // heure
+  // heure (« à 15H00 », « 15:00 », « Heure : 15h »)
   const timeRe = /\b([01]?\d|2[0-3])\s*(?:h|:)\s*([0-5]\d)?\b/i;
   const fmt = m => String(+m[1]).padStart(2,'0') + ':' + (m[2] || '00');
-  const pref = lines.filter(l => /heure|horaire|coup d.?envoi|\bko\b/i.test(stripAcc(l)) && !/genere|imprime|edite/i.test(stripAcc(l)));
+  const pref = lines.filter(l => /heure|horaire|coup d.?envoi|\bko\b/i.test(foldAcc(l)) && !/genere|imprime|edite/i.test(foldAcc(l)));
   for(const l of pref){ const m = l.match(timeRe); if(m){ out.heure = fmt(m); break; } }
-  if(!out.heure){ for(const l of lines){ if(/genere|imprime|edite/i.test(stripAcc(l))) continue; const m = l.replace(/\d{1,2}[\/.]\d{1,2}[\/.]\d{2,4}/g,'').match(/\b([01]?\d|2[0-3])\s*[h:]\s*([0-5]\d)\b/i); if(m){ out.heure = fmt(m); break; } } }
-  // match de repli
+  if(!out.heure){ for(const l of lines){ if(/genere|imprime|edite|microsoft|restaur/i.test(foldAcc(l))) continue; const m = l.replace(/\d{1,2}[\/.]\d{1,2}[\/.]\d{2,4}/g,'').match(/\b([01]?\d|2[0-3])\s*[hH:]\s*([0-5]\d)\b/); if(m){ out.heure = fmt(m); break; } } }
+
+  // match de repli (ligne « A / B », « A - B », « A vs B »), hors ligne de compétition
   if(!out.match){
     for(const l of lines){
-      if(/\d{1,2}[\/.]\d{1,2}[\/.]\d{2,4}/.test(l) || /:/.test(l.slice(0,14)) && /^(competition|arbitre|date|heure)/i.test(stripAcc(l))) continue;
+      if(/\d{1,2}[\/.]\d{1,2}[\/.]\d{2,4}/.test(l) || /journ[ée]e|poule|^(competition|arbitre|date|heure)/i.test(foldAcc(l))) continue;
       const m = l.match(/^(.*?[A-Za-zÀ-ÿ]{3,}.*?)\s*(?:\/|\s-\s|\bvs\b|\bcontre\b)\s*([A-Za-zÀ-ÿ]{3,}.*)$/i);
       if(m){ out.match = l; break; }
     }
   }
-  const cat = lines.join(' ').match(/\b(U\s?\d{2}|seniors?|veterans?|vétérans?|feminines?|féminines?)\b/i);
-  if(cat) out.categorie = cat[1].replace(/\s+/,'');
+  // catégorie : division (D2, D5…) si présente, sinon tranche d'âge / type
+  const comp = (out.competition || '') + ' ' + lines.join(' ');
+  const div = (out.competition || '').match(/\b(D\s?\d|R\s?\d|P\s?\d)\b/i);
+  const cat = comp.match(/\b(U\s?\d{2}|seniors?|veterans?|vétérans?|feminines?|féminines?)\b/i);
+  if(div) out.categorie = div[1].replace(/\s+/,'').toUpperCase();
+  else if(cat) out.categorie = cat[1].replace(/\s+/,'');
   return out;
 }
 function loadScriptOnce(src){
@@ -2094,13 +2177,22 @@ async function readDesignation(file){
   if(!navigator.onLine){ setPhotoStatus('Connexion internet nécessaire pour lire une désignation.'); return; }
   try{
     setPhotoStatus('Préparation de l\'image…');
-    const canvas = await imageFileToCanvas(file, 2000);
+    const canvas = await imageFileToCanvas(file, 2400);
     setPhotoStatus('Chargement du lecteur de texte (la 1re fois, ça peut prendre une minute)…');
     await loadScriptOnce(TESSERACT_URL);
-    const res = await Tesseract.recognize(canvas, 'fra', { logger: m => {
-      if(m.status === 'recognizing text') setPhotoStatus('Lecture en cours… ' + Math.round((m.progress||0)*100) + ' %');
-    }});
-    const text = (res && res.data && res.data.text) || '';
+    const logger = m => { if(m.status === 'recognizing text') setPhotoStatus('Lecture en cours… ' + Math.round((m.progress||0)*100) + ' %'); };
+    let text = '';
+    if(typeof Tesseract.createWorker === 'function'){
+      const worker = await Tesseract.createWorker('fra', 1, { logger });
+      try{
+        await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+        const res = await worker.recognize(canvas);
+        text = (res && res.data && res.data.text) || '';
+      } finally { try{ await worker.terminate(); }catch(e){} }
+    } else {
+      const res = await Tesseract.recognize(canvas, 'fra', { logger });
+      text = (res && res.data && res.data.text) || '';
+    }
     setPhotoStatus(text.trim() ? 'Lecture terminée : vérifiez les champs ci-dessous.' : 'Aucun texte reconnu. Essayez une image plus nette.');
     showDesignationPanel(parseDesignation(text), text);
   }catch(e){
@@ -2109,7 +2201,7 @@ async function readDesignation(file){
 }
 function showDesignationPanel(v, raw){
   const box = document.getElementById('designation-panel');
-  const fields = [['competition','Compétition','text'],['match','Match','text'],['arbitre','Arbitre','text'],['aa1','Arbitre Assistant 1','text'],['aa2','Arbitre Assistant 2','text'],['categorie','Catégorie','text'],['date','Date','date'],['heure','Heure','time']];
+  const fields = [['competition','Compétition','text'],['journee','Journée','text'],['match','Match (Domicile / Extérieur)','text'],['arbitre','Arbitre','text'],['observateur','Observateur','text'],['aa1','Arbitre Assistant 1','text'],['aa2','Arbitre Assistant 2','text'],['categorie','Catégorie','text'],['date','Date','date'],['heure','Heure','time'],['km','Kilomètres (aller)','number']];
   box.innerHTML = '<div class="desig-panel"><b>Résultat de la lecture (à vérifier et corriger)</b></div>';
   const panel = box.firstChild;
   fields.forEach(([k,l,t]) => {
@@ -2127,6 +2219,8 @@ function showDesignationPanel(v, raw){
     const set = (id, x) => { if(x){ document.getElementById(id).value = x; } };
     set('f-competition', g('competition')); set('f-arbitre', g('arbitre')); set('f-aa1', g('aa1')); set('f-aa2', g('aa2'));
     set('f-cat', g('categorie')); set('f-date', g('date')); set('f-heure', g('heure'));
+    set('f-journee', g('journee')); set('f-observateur', g('observateur'));
+    if(g('km')){ const kmEl = document.getElementById('f-km'); kmEl.value = g('km'); kmEl.dispatchEvent(new Event('input', { bubbles:true })); }
     const m = g('match');
     if(m){
       const p = m.split(/\s*(?:\/|\s-\s|\bvs\b|\bcontre\b)\s*/i);
