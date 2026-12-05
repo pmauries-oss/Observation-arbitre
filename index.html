@@ -821,8 +821,8 @@
   </div>
 
   <div class="type-toggle">
-    <button type="button" id="type-assistant" class="active">Arbitre Assistant</button>
-    <button type="button" id="type-central">Arbitre Central</button>
+    <button type="button" id="type-central" class="active">Arbitre Central</button>
+    <button type="button" id="type-assistant">Arbitre Assistant</button>
   </div>
 
   <!-- sections injected by JS -->
@@ -1210,8 +1210,8 @@ document.addEventListener('click', (e) => {
   ta.value = text; ta.focus();
 });
 
-let observationType = 'assistant';
-let DATA = DATA_ASSISTANT;
+let observationType = 'central';
+let DATA = DATA_CENTRAL;
 
 const POINTS = { PF:20, QA:13, PA:7, MS:0 };
 const container = document.getElementById('sections');
@@ -1371,6 +1371,7 @@ function updateBaremeHint(){
 container.addEventListener('change', updateBaremeHint);
 document.getElementById('f-notemanuelle').addEventListener('input', updateBaremeHint);
 updateBaremeHint();
+applyTypeUI();
 
 // --- Indemnités (barème 1er août 2026) ---
 const RAPPORT_INDEMN = 20;
