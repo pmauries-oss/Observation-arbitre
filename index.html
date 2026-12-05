@@ -2067,7 +2067,7 @@ function stripAcc(t){ return t.normalize('NFD').replace(/[̀-ͯ]/g,''); }
 function foldAcc(t){ return String(t).replace(/[àâäÀÂÄ]/g,'a').replace(/[éèêëÉÈÊË]/g,'e').replace(/[îïÎÏ]/g,'i').replace(/[ôöÔÖ]/g,'o').replace(/[ùûüÙÛÜ]/g,'u').replace(/[çÇ]/g,'c'); }
 // Lit le texte d'une désignation (Portail Officiels FFF ou autre) et le range champ par champ
 function parseDesignation(raw){
-  const out = { competition:'', journee:'', match:'', arbitre:'', observateur:'', aa1:'', aa2:'', date:'', heure:'', categorie:'', km:'' };
+  const out = { competition:'', journee:'', match:'', dom:'', ext:'', arbitre:'', observateur:'', aa1:'', aa2:'', date:'', heure:'', categorie:'', km:'' };
   // lignes avec leurs grands espaces (colonnes) et version compacte
   const rawLines = String(raw||'').split(/\r?\n/).map(l => l.replace(/\t/g,'   ').trim()).filter(Boolean);
   const lines = rawLines.map(l => l.replace(/\s+/g,' '));
@@ -2112,18 +2112,25 @@ function parseDesignation(raw){
   const notTeamLine = l => /officiels|informations|lieu|distance|arbitre|observat|d[ée]sign|match\b|num[ée]ro|installation/i.test(foldAcc(l));
   let teams = null;
   const iVs = rawLines.findIndex(l => /(^|[\s(])vs\.?($|[\s)])/i.test(l));
+  const iJ = rawLines.findIndex(l => /journ[ée]e\s*\d/i.test(l));
   if(iVs >= 0){
     const sides = rawLines[iVs].split(/(?:^|\s)vs\.?(?:\s|$)/i).map(cleanTeam);
-    if(sides.length >= 2 && sides[0].length >= 3 && sides[1].length >= 3) teams = [sides[0], sides[1]];
-    for(let k = iVs + 1; !teams && k < Math.min(rawLines.length, iVs + 6); k++){
+    if(sides.length >= 2 && sides[0].replace(/[^A-Za-zÀ-ÿ]/g,'').length >= 4 && sides[1].replace(/[^A-Za-zÀ-ÿ]/g,'').length >= 4) teams = [sides[0], sides[1]];
+  }
+  if(!teams){
+    // ligne des deux clubs (côte à côte, en majuscules), avec ou sans « vs » lu
+    const starts = [iVs, iJ].filter(x => x >= 0);
+    const from = starts.length ? Math.min.apply(null, starts) + 1 : 0;
+    const upRatio = t => { const lt = t.replace(/[^A-Za-zÀ-ÿ]/g,''); return lt.length ? lt.replace(/[^A-ZÀ-Ý]/g,'').length / lt.length : 0; };
+    for(let k = from; !teams && k < Math.min(rawLines.length, from + 12); k++){
       const l = rawLines[k];
       if(notTeamLine(l)) continue;
-      const parts = l.split(/\s{3,}/).map(cleanTeam).filter(p => /[A-Za-zÀ-ÿ]{2}/.test(p) && p.length >= 3);
-      if(parts.length >= 2){ teams = [parts[0], parts[1]]; }
-      else if(parts.length === 1 && !out.match && k <= iVs + 3){ const lt = parts[0].replace(/[^A-Za-zÀ-ÿ]/g,''); const up = lt.replace(/[^A-ZÀ-Ý]/g,'').length; if(lt.length >= 10 && up / lt.length > 0.7) out.match = parts[0]; }
+      let parts = l.split(/\s{3,}/).map(cleanTeam).filter(p => p.replace(/[^A-Za-zÀ-ÿ]/g,'').length >= 4 && upRatio(p) > 0.6);
+      if(parts.length > 2){ const keep = parts.map((p,i)=>[p,i]).sort((x,y)=>y[0].length-x[0].length).slice(0,2).sort((x,y)=>x[1]-y[1]); parts = keep.map(x=>x[0]); }
+      if(parts.length === 2) teams = parts;
     }
   }
-  if(teams) out.match = teams[0] + ' / ' + teams[1];
+  if(teams){ out.match = teams[0] + ' / ' + teams[1]; out.dom = teams[0]; out.ext = teams[1]; }
   if(!out.match) out.match = grab(/^(match|rencontre)\s*:?/i);
 
   // Distance depuis le domicile (pour l'indemnité kilométrique)
@@ -2202,7 +2209,7 @@ async function readDesignation(file){
 }
 function showDesignationPanel(v, raw){
   const box = document.getElementById('designation-panel');
-  const fields = [['competition','Compétition','text'],['journee','Journée','text'],['match','Match (Domicile / Extérieur)','text'],['arbitre','Arbitre','text'],['observateur','Observateur','text'],['aa1','Arbitre Assistant 1','text'],['aa2','Arbitre Assistant 2','text'],['categorie','Catégorie','text'],['date','Date','date'],['heure','Heure','time'],['km','Kilomètres (aller)','number']];
+  const fields = [['competition','Compétition','text'],['journee','Journée','text'],['dom','Club domicile','text'],['ext','Club extérieur','text'],['match','Match (Domicile / Extérieur)','text'],['arbitre','Arbitre','text'],['observateur','Observateur','text'],['aa1','Arbitre Assistant 1','text'],['aa2','Arbitre Assistant 2','text'],['categorie','Catégorie','text'],['date','Date','date'],['heure','Heure','time'],['km','Kilomètres (aller)','number']];
   box.innerHTML = '<div class="desig-panel"><b>Résultat de la lecture (à vérifier et corriger)</b></div>';
   const panel = box.firstChild;
   fields.forEach(([k,l,t]) => {
@@ -2222,7 +2229,13 @@ function showDesignationPanel(v, raw){
     set('f-cat', g('categorie')); set('f-date', g('date')); set('f-heure', g('heure'));
     set('f-journee', g('journee')); set('f-observateur', g('observateur'));
     if(g('km')){ const kmEl = document.getElementById('f-km'); kmEl.value = g('km'); kmEl.dispatchEvent(new Event('input', { bubbles:true })); }
-    const m = g('match');
+    const gd = g('dom'), ge = g('ext');
+    if(gd || ge){
+      if(gd) document.getElementById('f-club-dom').value = gd;
+      if(ge) document.getElementById('f-club-ext').value = ge;
+      syncClubLabels();
+    }
+    const m = (gd || ge) ? '' : g('match');
     if(m){
       const p = m.split(/\s*(?:\/|\s-\s|\bvs\b|\bcontre\b)\s*/i);
       if(p.length >= 2){ document.getElementById('f-club-dom').value = p[0]; document.getElementById('f-club-ext').value = p.slice(1).join(' / '); syncClubLabels(); }
