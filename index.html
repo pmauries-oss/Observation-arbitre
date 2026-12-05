@@ -2127,7 +2127,33 @@ function parseDesignation(raw){
       if(notTeamLine(l)) continue;
       let parts = l.split(/\s{3,}/).map(cleanTeam).filter(p => p.replace(/[^A-Za-zÀ-ÿ]/g,'').length >= 4 && upRatio(p) > 0.6);
       if(parts.length > 2){ const keep = parts.map((p,i)=>[p,i]).sort((x,y)=>y[0].length-x[0].length).slice(0,2).sort((x,y)=>x[1]-y[1]); parts = keep.map(x=>x[0]); }
-      if(parts.length === 2) teams = parts;
+      if(parts.length === 2){
+        // noms longs repliés sur deux lignes (ex. « TOUR ST / CLAIR FC »)
+        const nx = rawLines[k+1];
+        if(nx && !notTeamLine(nx) && !/\d/.test(nx)){
+          const p2 = nx.split(/\s{3,}/).map(cleanTeam).filter(p => p.replace(/[^A-Za-zÀ-ÿ]/g,'').length >= 2 && upRatio(p) > 0.6);
+          if(p2.length === 2) parts = [parts[0] + ' ' + p2[0], parts[1] + ' ' + p2[1]];
+        }
+        teams = parts;
+      }
+    }
+  }
+  if(!teams){
+    // mise en page « téléphone » : club, puis VS, puis club, chacun sur sa ligne
+    const upR = t => { const lt = t.replace(/[^A-Za-zÀ-ÿ]/g,''); return lt.length ? lt.replace(/[^A-ZÀ-Ý]/g,'').length / lt.length : 0; };
+    const okTeam = l => !notTeamLine(l) && !/\d{1,2}\s*[hH:]\s*\d{2}|journ[ée]e|poule/i.test(l) && cleanTeam(l).replace(/[^A-Za-zÀ-ÿ]/g,'').length >= 4 && upR(cleanTeam(l)) > 0.6;
+    const single = l => cleanTeam(l.split(/\s{3,}/).sort((x,y)=>y.length-x.length)[0]);
+    const from = iVs >= 0 ? iVs : (iJ >= 0 ? iJ : -1);
+    if(iVs >= 0){
+      let before = '', after = '';
+      for(let k = iVs - 1; k >= Math.max(0, iVs - 4) && !before; k--) if(okTeam(rawLines[k])) before = single(rawLines[k]);
+      for(let k = iVs + 1; k < Math.min(rawLines.length, iVs + 5) && !after; k++) if(okTeam(rawLines[k])) after = single(rawLines[k]);
+      if(before && after) teams = [before, after];
+    }
+    if(!teams && from >= 0){
+      const got = [];
+      for(let k = from + 1; k < Math.min(rawLines.length, from + 10) && got.length < 2; k++) if(okTeam(rawLines[k])) got.push(single(rawLines[k]));
+      if(got.length === 2) teams = got;
     }
   }
   if(teams){ out.match = teams[0] + ' / ' + teams[1]; out.dom = teams[0]; out.ext = teams[1]; }
@@ -2148,10 +2174,18 @@ function parseDesignation(raw){
     if(b){ out.date = b[3]+'-'+String(MOIS_FR[b[2]]).padStart(2,'0')+'-'+String(+b[1]).padStart(2,'0'); break; }
   }
   // heure (« à 15H00 », « 15:00 », « Heure : 15h »)
+  for(const l of lines){
+    const m = l.match(/\b\d{1,2}\s+(?:janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[ée]cembre)\s+\d{4}[\s\-–—,:]*[àa@]?\s*([0-2OoIlSs]?[0-9OoIlSs])\s*[hH:]\s*([0-9OoIlSs]{2})?/i);
+    if(m){
+      const dg = x => String(x||'').replace(/[Oo]/g,'0').replace(/[Il]/g,'1').replace(/[Ss]/g,'5');
+      const hh = +dg(m[1]), mm = dg(m[2]) || '00';
+      if(hh <= 23 && +mm <= 59){ out.heure = String(hh).padStart(2,'0') + ':' + mm; break; }
+    }
+  }
   const timeRe = /\b([01]?\d|2[0-3])\s*(?:h|:)\s*([0-5]\d)?\b/i;
   const fmt = m => String(+m[1]).padStart(2,'0') + ':' + (m[2] || '00');
   const pref = lines.filter(l => /heure|horaire|coup d.?envoi|\bko\b/i.test(foldAcc(l)) && !/genere|imprime|edite/i.test(foldAcc(l)));
-  for(const l of pref){ const m = l.match(timeRe); if(m){ out.heure = fmt(m); break; } }
+  if(!out.heure) for(const l of pref){ const m = l.match(timeRe); if(m){ out.heure = fmt(m); break; } }
   if(!out.heure){ for(const l of lines){ if(/genere|imprime|edite|microsoft|restaur/i.test(foldAcc(l))) continue; const m = l.replace(/\d{1,2}[\/.]\d{1,2}[\/.]\d{2,4}/g,'').match(/\b([01]?\d|2[0-3])\s*[hH:]\s*([0-5]\d)\b/); if(m){ out.heure = fmt(m); break; } } }
 
   // match de repli (ligne « A / B », « A - B », « A vs B »), hors ligne de compétition
