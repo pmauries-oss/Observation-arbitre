@@ -472,6 +472,9 @@
     cursor:pointer;
   }
   .chrono-add button:hover{background:var(--navy-dark);}
+  .pre-quick{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 10px;}
+  .pre-quick button{padding:9px 12px;border:1.5px solid var(--navy);background:#fff;color:var(--navy);border-radius:8px;font:inherit;font-size:.85rem;cursor:pointer;}
+  .pre-quick button:active{background:var(--navy);color:#fff;}
   .chrono-list{padding:8px 28px 24px;}
   .chrono-empty{
     padding:30px 0;
@@ -758,6 +761,10 @@
     .chrono-add{grid-template-columns:1fr 1fr;}
     .chrono-item{grid-template-columns:44px 1fr 24px;}
     .chrono-tag{grid-column:1/-1;justify-self:start;}
+    .chrono-min{grid-row:1;grid-column:1;}
+    .chrono-del{grid-row:1;grid-column:3;justify-self:end;}
+    .chrono-tag{grid-row:2;}
+    .chrono-text{grid-row:3;grid-column:1/-1;}
   }
 </style>
 </head>
@@ -934,6 +941,17 @@
         </div>
         <div class="clock-buttons" id="clock-buttons"></div>
         <div class="clock-log" id="clock-log"></div>
+      </div>
+      <div class="cards-wrap" id="pre-wrap">
+        <div class="cards-title">Avant-match — heures réelles</div>
+        <div class="pre-quick" id="pre-quick">
+          <button type="button" data-pre="Vérification du terrain">📏 Vérification du terrain</button>
+          <button type="button" data-pre="Échauffement des arbitres">🏃 Échauffement arbitres</button>
+          <button type="button" data-pre="Contrôle des joueurs">📋 Contrôle des joueurs</button>
+          <button type="button" data-pre="Contrôle des équipes">⚽ Contrôle des équipes</button>
+        </div>
+        <div class="pl-hint">Le bouton note l'heure de l'appareil à l'instant du clic. Pour une heure passée, saisissez-la ici avant d'appuyer : <input type="time" id="pre-time" style="padding:4px 6px;border:1.5px solid var(--line);border-radius:6px;font:inherit;"></div>
+        <div class="pl-hint">Le coup d'envoi, la mi-temps, la reprise et la fin du match notent automatiquement leur heure réelle dans la liste ci-dessous.</div>
       </div>
       <div class="goals-wrap">
         <div class="goals-score" id="goals-score">Domicile <span>0</span> — <span>0</span> Extérieur</div>
@@ -1410,8 +1428,8 @@ document.querySelectorAll('.tabnav button').forEach(btn => {
 });
 
 // --- Chronologie minute par minute ---
-const TAG_LABEL = { neutre:'Constat', pf:'Point fort', pa:'À améliorer', ms:'Manquement' };
-const TAG_COLOR = { neutre:'#5b6270', pf:'var(--pf)', pa:'var(--pa)', ms:'var(--ms)' };
+const TAG_LABEL = { neutre:'Constat', pf:'Point fort', pa:'À améliorer', ms:'Manquement', info:'Heure réelle' };
+const TAG_COLOR = { neutre:'#5b6270', pf:'var(--pf)', pa:'var(--pa)', ms:'var(--ms)', info:'#2f5d8a' };
 let chronoEntries = [];
 
 function renderChrono(){
@@ -1452,7 +1470,7 @@ function liveStamp(){
   return stampOf(min, per);
 }
 function minLabel(x){ return x.lab || (x.min + "'"); }
-function sortKey(x){ return (x.per ? (x.per-1)*1000 : 0) + x.min; }
+function sortKey(x){ if(x.per === 0) return -100000 + x.min; return (x.per ? (x.per-1)*1000 : 0) + x.min; }
 // "45+2" saisi à la main -> horodatage
 function parseMinuteInput(v){
   v = String(v).trim().replace(/['’]/g,'');
@@ -1505,6 +1523,31 @@ document.getElementById('c-text').addEventListener('keydown', (e) => {
 });
 
 renderChrono();
+
+// --- Heures réelles : échauffement, contrôle des joueurs, coup d'envoi… ---
+function pad2(n){ return String(n).padStart(2,'0'); }
+function addInfoEntry(label, opts){
+  opts = opts || {};
+  const d = new Date();
+  let hh = d.getHours(), mm = d.getMinutes(), ss = d.getSeconds();
+  if(opts.time && /^\d{1,2}:\d{2}$/.test(opts.time)){ const p = opts.time.split(':'); hh = +p[0]; mm = +p[1]; ss = null; }
+  const real = pad2(hh) + ':' + pad2(mm) + (ss === null ? '' : ':' + pad2(ss));
+  let st;
+  if(opts.pre){ st = { min: hh*60 + mm, per: 0, lab: pad2(hh) + ':' + pad2(mm) }; }
+  else { st = liveStamp(); }
+  const text = opts.pre ? label : label + ' — heure réelle ' + real;
+  chronoEntries.push(Object.assign({ id: Date.now().toString() + Math.random(), type:'info', text }, st));
+  renderChrono();
+  return real;
+}
+document.querySelectorAll('#pre-quick button[data-pre]').forEach(b => {
+  b.addEventListener('click', () => {
+    const t = document.getElementById('pre-time');
+    addInfoEntry(b.dataset.pre, { pre:true, time: t.value });
+    t.value = '';
+    autoSaveIfFolderChosen();
+  });
+});
 
 // --- Durée du match (80 ou 90 minutes) ---
 function matchDuration(){
@@ -1608,11 +1651,13 @@ function renderClockButtons(){
     html = `<button type="button" id="btn-reset">Réinitialiser</button>`;
   }
   clockButtonsEl.innerHTML = html;
+  { const pw = document.getElementById('pre-wrap'); if(pw) pw.style.display = (phase === 'avant') ? '' : 'none'; }
 
   const b = id => document.getElementById(id);
   if(b('btn-kickoff')) b('btn-kickoff').addEventListener('click', () => {
     phase = 'mt1'; periodBaseSec = 0; periodStartMs = Date.now();
     clockStatusEl.textContent = '1ère mi-temps en cours';
+    { const r = addInfoEntry("Coup d'envoi"); clockStatusEl.textContent = '1ère mi-temps en cours (coup d\'envoi à ' + r.slice(0,5) + ')'; }
     startTicking(); renderClockButtons(); autoSaveIfFolderChosen();
   });
   if(b('btn-arret')) b('btn-arret').addEventListener('click', () => {
@@ -1633,12 +1678,14 @@ function renderClockButtons(){
     periodBaseSec = currentMatchSeconds(); periodStartMs = null;
     phase = 'pause'; stopTicking();
     clockStatusEl.textContent = 'Mi-temps';
+    addInfoEntry('Mi-temps');
     updateClockDisplay(); renderClockButtons(); autoSaveIfFolderChosen();
   });
   if(b('btn-kickoff2')) b('btn-kickoff2').addEventListener('click', () => {
     phase = 'mt2'; periodBaseSec = (matchDuration()/2)*60; periodStartMs = Date.now();
     stoppageTotalSec = 0;
     clockStatusEl.textContent = '2ème mi-temps en cours';
+    addInfoEntry("Coup d'envoi 2ème mi-temps");
     startTicking(); renderClockButtons(); autoSaveIfFolderChosen();
   });
   if(b('btn-fulltime')) b('btn-fulltime').addEventListener('click', () => {
@@ -1646,6 +1693,7 @@ function renderClockButtons(){
     periodBaseSec = currentMatchSeconds(); periodStartMs = null;
     phase = 'fin'; stopTicking();
     clockStatusEl.textContent = 'Match terminé';
+    addInfoEntry('Fin du match');
     updateClockDisplay(); renderClockButtons(); autoSaveIfFolderChosen();
   });
   if(b('btn-reset')) b('btn-reset').addEventListener('click', () => {
